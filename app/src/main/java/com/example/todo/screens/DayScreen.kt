@@ -1,14 +1,13 @@
 package com.example.todo.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,16 +50,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.todo.ui.components.readableOn
@@ -70,8 +70,6 @@ import com.example.todo.view_models.PostItViewModel
 import com.example.todo.view_models.states.PostItRow
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
-
-private val BIN_MARGIN = 40f
 
 @Composable
 fun DayScreen(
@@ -84,28 +82,22 @@ fun DayScreen(
     val detailState by detailViewModel.state.collectAsStateWithLifecycle()
 
     var openedId by remember { mutableStateOf<Long?>(null) }
-    var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
 
-    // per trascinamento
-    var draggingId by remember { mutableStateOf<Long?>(null) }
-    var dragCenter by remember { mutableStateOf<Offset?>(null) }
-    var binBounds by remember { mutableStateOf(Rect.Zero) }
-
-    //card resta dov'è dopo il rilascio
+    // card resta dov'è dopo il rilascio
     val offsets = remember { mutableStateMapOf<Long, Offset>() }
 
     //card trascinata per ultima resta sopra a tutte le altre
     val zOrders = remember { mutableStateMapOf<Long, Float>() }
     var topZ by remember { mutableFloatStateOf(0f) }
 
-    fun isOverBin(center: Offset) =
-        binBounds.width > 0f && binBounds.inflate(BIN_MARGIN).contains(center)
+    // posizione del bidone e del dito durante il trascinamento (coordinate root)
+    var trashBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragPointer by remember { mutableStateOf<Offset?>(null) }
+    var isDragging by remember { mutableStateOf(false) }
 
-    val overBin = dragCenter?.let { isOverBin(it) } ?: false
-    val binColor by animateColorAsState(
-        targetValue = if (overBin) Color(0xFFE03131) else Color(0xFFFF6B6B),
-        label = "binColor"
-    )
+    // post-it in attesa di conferma per l'eliminazione
+    var pendingDelete by remember { mutableStateOf<PostItRow?>(null) }
+    val isOverTrash = dragPointer?.let { p -> trashBounds?.contains(p) == true } ?: false
 
     fun open(id: Long) {
         detailViewModel.open(id)
@@ -170,50 +162,81 @@ fun DayScreen(
                         onTap = { open(row.id) },
                         onOffsetChange = { offsets[row.id] = it },
                         onDragStart = {
-                            draggingId = row.id
-                            dragCenter = null
+                            isDragging = true
                             topZ += 1f
                             zOrders[row.id] = topZ
                         },
-                        onDragMove = { dragCenter = it },
-                        onDragEnd = { center ->
-                            draggingId = null
-                            dragCenter = null
-                            if (isOverBin(center)) pendingDeleteId = row.id
-                        },
-                        onDragCancel = {
-                            draggingId = null
-                            dragCenter = null
+                        onDragMoved = { dragPointer = it },
+                        onDropped = { pos ->
+                            dragPointer = null
+                            isDragging = false
+                            if (trashBounds?.contains(pos) == true) {
+                                pendingDelete = row
+                            }
                         }
                     )
                 }
             }
         }
 
+        // Bidone: appare dal basso solo mentre si trascina un post-it
         AnimatedVisibility(
-            visible = draggingId != null,
+            visible = isDragging,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 32.dp),
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
+                .padding(bottom = 24.dp)
+                .zIndex(10f),
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (overBin) 96.dp else 80.dp)
-                    .onGloballyPositioned { binBounds = it.boundsInWindow() }
+                    .onGloballyPositioned { trashBounds = it.boundsInRoot() }
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(binColor, Color(0xFFE64980)))),
+                    .background(
+                        if (isOverTrash) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.errorContainer
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Delete,
-                    contentDescription = "Elimina post-it",
-                    tint = Color.White,
-                    modifier = Modifier.size(36.dp)
+                    contentDescription = "Elimina",
+                    tint = if (isOverTrash) MaterialTheme.colorScheme.onError
+                    else MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(32.dp)
                 )
             }
         }
+    }
+
+    // Conferma eliminazione
+    pendingDelete?.let { row ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Eliminare il post-it?") },
+            text = {
+                Text("\"${row.title}\" verrà eliminato definitivamente.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        offsets.remove(row.id)
+                        zOrders.remove(row.id)
+                        detailViewModel.delete(row.id)
+                        pendingDelete = null
+                    }
+                ) {
+                    Text("Elimina", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Annulla")
+                }
+            }
+        )
     }
 
     openedId?.let {
@@ -237,27 +260,6 @@ fun DayScreen(
             }
         }
     }
-
-    pendingDeleteId?.let { id ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            title = { Text("Eliminare il post-it?") },
-            text = { Text("L'operazione non può essere annullata.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    detailViewModel.delete(id)
-                    offsets.remove(id)
-                    zOrders.remove(id)
-                    pendingDeleteId = null
-                }) {
-                    Text("Elimina", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("Annulla") }
-            }
-        )
-    }
 }
 
 
@@ -269,12 +271,11 @@ private fun PostItStackCard(
     onTap: () -> Unit,
     onOffsetChange: (Offset) -> Unit,
     onDragStart: () -> Unit,
-    onDragMove: (Offset) -> Unit,
-    onDragEnd: (Offset) -> Unit,
-    onDragCancel: () -> Unit
+    onDragMoved: (Offset) -> Unit,
+    onDropped: (Offset) -> Unit
 ) {
     var dragOffset by remember { mutableStateOf(initialOffset) }
-    var bounds by remember { mutableStateOf(Rect.Zero) }
+    var layoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val color = paletteColor(row.id.toInt())
     val textColor = readableOn(color)
@@ -283,19 +284,21 @@ private fun PostItStackCard(
         modifier = Modifier
             .fillMaxWidth(0.62f)
             .zIndex(zIndex)
-            .onGloballyPositioned { bounds = it.boundsInWindow() }
             .offset { IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt()) }
+            .onGloballyPositioned { layoutCoords = it }
             .pointerInput(row.id) {
-                detectDragGesturesAfterLongPress(
+                var lastRoot = Offset.Zero
+                detectDragGestures(
                     onDragStart = { onDragStart() },
                     onDrag = { change, amount ->
                         change.consume()
                         dragOffset += amount
                         onOffsetChange(dragOffset)
-                        onDragMove(bounds.center + dragOffset)
+                        layoutCoords?.let { lastRoot = it.localToRoot(change.position) }
+                        onDragMoved(lastRoot)
                     },
-                    onDragEnd = { onDragEnd(bounds.center + dragOffset) },
-                    onDragCancel = { onDragCancel() }
+                    onDragEnd = { onDropped(lastRoot) },
+                    onDragCancel = { onDropped(lastRoot) }
                 )
             }
             .clickable { onTap() },
